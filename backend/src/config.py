@@ -51,6 +51,14 @@ class Settings(BaseSettings):
     model_path: str = Field(default="./models")
     model_type: str = Field(default="lightgbm")
     prediction_cache_ttl: int = Field(default=3600, ge=300)
+    demand_model_path: str = Field(
+        default="data/models/demand_model.pkl",
+        description="Path to trained demand prediction model"
+    )
+    route_model_path: str = Field(
+        default="data/models/route_model.pkl",
+        description="Path to trained route optimization model"
+    )
     
     # Routing
     default_courier_capacity: int = Field(default=20, ge=5, le=100)
