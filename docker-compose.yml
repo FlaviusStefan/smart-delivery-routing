@@ -1,0 +1,118 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgis/postgis:14-3.3
+    container_name: smart-delivery-db
+    environment:
+      POSTGRES_DB: smart_delivery
+      POSTGRES_USER: delivery_user
+      POSTGRES_PASSWORD: delivery_pass_123
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./data/init-scripts:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U delivery_user -d smart_delivery"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - smart-delivery-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: smart-delivery-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - smart-delivery-network
+
+  osrm:
+    image: osrm/osrm-backend:latest
+    container_name: smart-delivery-osrm
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./data/osm:/data
+    command: osrm-routed --algorithm mld /data/romania-latest.osrm
+    depends_on:
+      - postgres
+    networks:
+      - smart-delivery-network
+    restart: unless-stopped
+    # Note: Before starting OSRM, you need to:
+    # 1. Download Romania OSM data: wget https://download.geofabrik.de/europe/romania-latest.osm.pbf -P data/osm/
+    # 2. Extract: docker run -t -v "${PWD}/data/osm:/data" osrm/osrm-backend osrm-extract -p /opt/car.lua /data/romania-latest.osm.pbf
+    # 3. Partition: docker run -t -v "${PWD}/data/osm:/data" osrm/osrm-backend osrm-partition /data/romania-latest.osrm
+    # 4. Customize: docker run -t -v "${PWD}/data/osm:/data" osrm/osrm-backend osrm-customize /data/romania-latest.osrm
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: smart-delivery-backend
+    environment:
+      DATABASE_URL: postgresql+asyncpg://delivery_user:delivery_pass_123@postgres:5432/smart_delivery
+      REDIS_URL: redis://redis:6379/0
+      OSRM_URL: http://osrm:5000
+      SECRET_KEY: change-this-in-production-to-a-secure-random-key
+      ENVIRONMENT: development
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - ./data/models:/app/models
+      - ./data/logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - smart-delivery-network
+    command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
+    restart: unless-stopped
+
+  celery-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: smart-delivery-celery
+    environment:
+      DATABASE_URL: postgresql+asyncpg://delivery_user:delivery_pass_123@postgres:5432/smart_delivery
+      REDIS_URL: redis://redis:6379/0
+      OSRM_URL: http://osrm:5000
+      SECRET_KEY: change-this-in-production-to-a-secure-random-key
+      ENVIRONMENT: development
+    volumes:
+      - ./backend:/app
+      - ./data/models:/app/models
+      - ./data/logs:/app/logs
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - smart-delivery-network
+    command: celery -A src.infrastructure.celery_app worker --loglevel=info
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  smart-delivery-network:
+    driver: bridge
